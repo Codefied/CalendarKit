@@ -3,18 +3,43 @@ import XCTest
 
 @MainActor
 final class PageTransitionQueueTests: XCTestCase {
-    func testSerializationIsOptInForEachDayView() {
-        let original = DayView()
-        let disabled = DayView(serializesPageTransitions: false)
+    func testSerializationIsOptInForEachDayView() throws {
         let enabled = DayView(serializesPageTransitions: true)
 
-        for view in [original, disabled] {
-            XCTAssertNil(view.dayHeaderView.transitionQueue)
-            XCTAssertNil(view.timelinePagerView.transitionQueue)
+        for view in [DayView(), DayView(calendar: .current), DayView(serializesPageTransitions: false)] {
+            XCTAssertFalse(try XCTUnwrap(view.state).serializesPageTransitions)
+            XCTAssertFalse(view.dayHeaderView.serializesPageTransitions)
+            XCTAssertFalse(view.timelinePagerView.serializesPageTransitions)
         }
-        XCTAssertNotNil(enabled.dayHeaderView.transitionQueue)
-        XCTAssertNotNil(enabled.timelinePagerView.transitionQueue)
-        XCTAssertFalse(enabled.dayHeaderView.transitionQueue === enabled.timelinePagerView.transitionQueue)
+        XCTAssertTrue(try XCTUnwrap(enabled.state).serializesPageTransitions)
+        XCTAssertTrue(enabled.dayHeaderView.serializesPageTransitions)
+        XCTAssertTrue(enabled.timelinePagerView.serializesPageTransitions)
+    }
+
+    func testDisabledPagingPreservesLegacyNotificationOrderAndSelection() throws {
+        for fromClient in [false, true] {
+            let state = DayViewState()
+            let original = state.selectedDate
+            let next = try XCTUnwrap(state.calendar.date(byAdding: .day, value: 1, to: original))
+            let sender = RecordingObserver()
+            let reentrant = RecordingObserver()
+            let listener = RecordingObserver()
+            state.subscribe(client: sender)
+            state.subscribe(client: reentrant)
+            state.subscribe(client: listener)
+            reentrant.onNextMove = { [weak state] in state?.move(to: original) }
+
+            if fromClient {
+                state.client(client: sender, didMoveTo: next)
+            } else {
+                state.move(to: next)
+            }
+
+            // Legacy callbacks finish the outer move even if a subscriber requested another day.
+            XCTAssertEqual(sender.dates, fromClient ? [original] : [next, original])
+            XCTAssertEqual(listener.dates, [original, next])
+            XCTAssertEqual(state.selectedDate, next)
+        }
     }
 
     func testOnlyTheLatestRequestRunsAfterAnInteractiveTransition() async {
@@ -101,9 +126,13 @@ final class PageTransitionQueueTests: XCTestCase {
 
 private final class RecordingObserver: DayViewStateUpdating {
     var dates: [Date] = []
+    var onNextMove: (() -> Void)?
 
     func move(from oldDate: Date, to newDate: Date) {
         dates.append(newDate)
+        let callback = onNextMove
+        onNextMove = nil
+        callback?()
     }
 }
 

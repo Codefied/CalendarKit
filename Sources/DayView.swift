@@ -85,8 +85,8 @@ public class DayView: UIView, TimelinePagerViewDelegate {
         self.init(calendar: calendar)
         if serializesPageTransitions {
             state?.serializesPageTransitions = true
-            dayHeaderView.transitionQueue = PageTransitionQueue()
-            timelinePagerView.transitionQueue = PageTransitionQueue()
+            dayHeaderView.serializesPageTransitions = true
+            timelinePagerView.serializesPageTransitions = true
         }
     }
 

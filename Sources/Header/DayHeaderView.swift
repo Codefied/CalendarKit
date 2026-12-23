@@ -17,9 +17,10 @@ public final class DayHeaderView: UIView, DaySelectorDelegate, DayViewStateUpdat
         }
     }
 
-    var transitionQueue: PageTransitionQueue?
-
     private var currentWeekdayIndex = -1
+
+    var serializesPageTransitions = false
+    private lazy var transitionQueue = PageTransitionQueue()
 
     private var daySymbolsViewHeight: Double = 20
     private var pagingScrollViewHeight: Double = 40
@@ -133,14 +134,14 @@ public final class DayHeaderView: UIView, DaySelectorDelegate, DayViewStateUpdat
     // MARK: DayViewStateUpdating
 
     public func move(from oldDate: Date, to newDate: Date) {
-        move(to: newDate)
-    }
+        if serializesPageTransitions {
+            moveSerially(to: newDate)
+            return
+        }
 
-    private func move(to newDate: Date) {
         let newDate = newDate.dateOnly(calendar: calendar)
-        if transitionQueue?.enqueueIfBusy(newDate) == true { return }
 
-        guard let centerView = pagingViewController.viewControllers?.first as? DaySelectorController else { return }
+        let centerView = pagingViewController.viewControllers![0] as! DaySelectorController
         let startDate = centerView.startDate.dateOnly(calendar: calendar)
 
         let daysFrom = calendar.dateComponents([.day], from: startDate, to: newDate).day!
@@ -156,35 +157,18 @@ public final class DayHeaderView: UIView, DaySelectorDelegate, DayViewStateUpdat
 
             let direction: UIPageViewController.NavigationDirection = leftToRight ? .reverse : .forward
 
-            showWeek(new, direction: direction)
+            pagingViewController.setViewControllers([new], direction: direction, animated: true, completion: nil)
         } else if daysFrom > daysInWeek - 1 {
             currentWeekdayIndex = daysFrom % daysInWeek
             new.selectedIndex = currentWeekdayIndex
 
             let direction: UIPageViewController.NavigationDirection = leftToRight ? .forward : .reverse
 
-            showWeek(new, direction: direction)
+            pagingViewController.setViewControllers([new], direction: direction, animated: true, completion: nil)
         } else {
             currentWeekdayIndex = daysFrom
             centerView.selectedDate = newDate
             centerView.selectedIndex = currentWeekdayIndex
-        }
-    }
-
-    private func showWeek(_ selector: DaySelectorController, direction: UIPageViewController.NavigationDirection) {
-        guard let transitionQueue else {
-            pagingViewController.setViewControllers([selector], direction: direction, animated: true, completion: nil)
-            return
-        }
-        transitionQueue.beginProgrammaticTransition(in: pagingViewController)
-        pagingViewController.setViewControllers([selector], direction: direction, animated: true) { [weak self] _ in
-            self?.finishPageTransition()
-        }
-    }
-
-    private func finishPageTransition() {
-        transitionQueue?.finish { [weak self] date in
-            self?.move(to: date)
         }
     }
 
@@ -209,12 +193,15 @@ public final class DayHeaderView: UIView, DaySelectorDelegate, DayViewStateUpdat
     // MARK: UIPageViewControllerDelegate
 
     public func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-        defer { finishPageTransition() }
+        if serializesPageTransitions {
+            finishSwipe(in: pageViewController, previous: previousViewControllers, completed: completed)
+            return
+        }
 
         guard completed else {return}
         if let selector = pageViewController.viewControllers?.first as? DaySelectorController {
             selector.selectedIndex = currentWeekdayIndex
-            if let selectedDate = selector.selectedDate, transitionQueue?.canCommit(selectedDate) != false {
+            if let selectedDate = selector.selectedDate {
                 state?.client(client: self, didMoveTo: selectedDate)
             }
         }
@@ -223,7 +210,58 @@ public final class DayHeaderView: UIView, DaySelectorDelegate, DayViewStateUpdat
     }
 
     public func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
-        transitionQueue?.beginInteractiveTransition()
+        if serializesPageTransitions {
+            transitionQueue.beginInteractiveTransition()
+        }
+
         (pendingViewControllers as? [DaySelectorController])?.forEach{$0.updateStyle(style.daySelector)}
+    }
+}
+
+// MARK: - Serialized page transitions
+
+private extension DayHeaderView {
+    func moveSerially(to newDate: Date) {
+        let date = newDate.dateOnly(calendar: calendar)
+        guard !transitionQueue.enqueueIfBusy(date),
+              let visible = pagingViewController.viewControllers?.first as? DaySelectorController else { return }
+
+        let start = visible.startDate.dateOnly(calendar: calendar)
+        guard let days = calendar.dateComponents([.day], from: start, to: date).day else { return }
+        if (0..<daysInWeek).contains(days) {
+            currentWeekdayIndex = days
+            visible.selectedDate = date
+            visible.selectedIndex = days
+            return
+        }
+
+        let selector = makeSelectorController(startDate: beginningOfWeek(date))
+        currentWeekdayIndex = (days % daysInWeek + daysInWeek) % daysInWeek
+        selector.selectedIndex = currentWeekdayIndex
+        let leftToRight = UIView.userInterfaceLayoutDirection(for: semanticContentAttribute) == .leftToRight
+        let direction: UIPageViewController.NavigationDirection = (days > 0) == leftToRight ? .forward : .reverse
+
+        transitionQueue.beginProgrammaticTransition(in: pagingViewController)
+        pagingViewController.setViewControllers([selector], direction: direction, animated: true) { [weak self] _ in
+            self?.finishPageTransition()
+        }
+    }
+
+    func finishSwipe(in pager: UIPageViewController, previous: [UIViewController], completed: Bool) {
+        defer { finishPageTransition() }
+        guard completed else { return }
+        if let selector = pager.viewControllers?.first as? DaySelectorController {
+            selector.selectedIndex = currentWeekdayIndex
+            if let date = selector.selectedDate, transitionQueue.canCommit(date) {
+                state?.client(client: self, didMoveTo: date)
+            }
+        }
+        (previous as? [DaySelectorController])?.forEach { $0.selectedIndex = -1 }
+    }
+
+    func finishPageTransition() {
+        transitionQueue.finish { [weak self] date in
+            self?.moveSerially(to: date)
+        }
     }
 }
