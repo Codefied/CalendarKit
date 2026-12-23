@@ -38,6 +38,9 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
 
     public var autoScrollToFirstEvent = false
 
+    var serializesPageTransitions = false
+    private lazy var transitionQueue = PageTransitionQueue()
+
     private var pagingViewController = UIPageViewController(transitionStyle: .scroll,
                                                             navigationOrientation: .horizontal,
                                                             options: nil)
@@ -424,6 +427,11 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
     // MARK: DayViewStateUpdating
 
     public func move(from oldDate: Date, to newDate: Date) {
+        if serializesPageTransitions {
+            moveSerially(from: oldDate, to: newDate)
+            return
+        }
+
         let oldDate = oldDate.dateOnly(calendar: calendar)
         let newDate = newDate.dateOnly(calendar: calendar)
         let newController = configureTimelineController(date: newDate)
@@ -488,6 +496,11 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
     // MARK: UIPageViewControllerDelegate
 
     public func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+        if serializesPageTransitions {
+            finishSwipe(in: pageViewController, completed: completed)
+            return
+        }
+
         guard completed else {
             delegate?.timelinePagerDidTransitionCancel(timelinePager: self)
             return
@@ -502,6 +515,10 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
     }
 
     public func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
+        if serializesPageTransitions {
+            transitionQueue.beginInteractiveTransition()
+        }
+
         delegate?.timelinePagerDidBeginDragging(timelinePager: self)
     }
 
@@ -521,5 +538,62 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
 
     public func timelineView(_ timelineView: TimelineView, didLongPress event: EventView) {
         delegate?.timelinePagerDidLongPressEventView(event)
+    }
+}
+
+// MARK: - Serialized page transitions
+
+private extension TimelinePagerView {
+    func moveSerially(from oldDate: Date, to newDate: Date) {
+        let date = newDate.dateOnly(calendar: calendar)
+        guard !transitionQueue.enqueueIfBusy(date) else { return }
+
+        let visible = currentTimeline?.timeline.date ?? oldDate.dateOnly(calendar: calendar)
+        if date != visible {
+            transitionQueue.beginProgrammaticTransition(in: pagingViewController)
+        }
+
+        // Selecting the same day still requests events and sends willMoveTo.
+        let controller = configureTimelineController(date: date)
+        delegate?.timelinePager(timelinePager: self, willMoveTo: date)
+        guard date != visible else { return }
+
+        let leftToRight = UIView.userInterfaceLayoutDirection(for: semanticContentAttribute) == .leftToRight
+        let direction: UIPageViewController.NavigationDirection = (date > visible) == leftToRight ? .forward : .reverse
+        pagingViewController.setViewControllers([controller], direction: direction, animated: true) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // Keep the queue busy through the pager's existing nonanimated cache reset.
+                let resetDirection: UIPageViewController.NavigationDirection = leftToRight ? .reverse : .forward
+                self.pagingViewController.setViewControllers([controller], direction: resetDirection, animated: false)
+                self.pagingViewController.viewControllers?.first?.view.setNeedsLayout()
+                self.scrollToFirstEventIfNeeded(animated: true)
+                self.delegate?.timelinePager(timelinePager: self, didMoveTo: date)
+                self.finishPageTransition()
+            }
+        }
+    }
+
+    func finishSwipe(in pager: UIPageViewController, completed: Bool) {
+        defer { finishPageTransition() }
+        guard completed else {
+            delegate?.timelinePagerDidTransitionCancel(timelinePager: self)
+            return
+        }
+        guard let controller = pager.viewControllers?.first as? TimelineContainerController else { return }
+        let date = controller.timeline.date
+        guard transitionQueue.canCommit(date) else { return }
+        delegate?.timelinePager(timelinePager: self, willMoveTo: date)
+        guard transitionQueue.canCommit(date) else { return }
+        state?.client(client: self, didMoveTo: date)
+        scrollToFirstEventIfNeeded(animated: true)
+        delegate?.timelinePager(timelinePager: self, didMoveTo: date)
+    }
+
+    func finishPageTransition() {
+        transitionQueue.finish { [weak self] date in
+            guard let self, let visible = self.currentTimeline?.timeline.date, visible != date else { return }
+            self.moveSerially(from: visible, to: date)
+        }
     }
 }
