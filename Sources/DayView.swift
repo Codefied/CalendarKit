@@ -81,6 +81,15 @@ public class DayView: UIView, TimelinePagerViewDelegate {
         configure()
     }
     
+    public convenience init(calendar: Calendar = Calendar.autoupdatingCurrent, serializesPageTransitions: Bool) {
+        self.init(calendar: calendar)
+        if serializesPageTransitions {
+            state?.serializesPageTransitions = true
+            dayHeaderView.transitionQueue = PageTransitionQueue()
+            timelinePagerView.transitionQueue = PageTransitionQueue()
+        }
+    }
+
     override public init(frame: CGRect) {
         self.dayHeaderView = DayHeaderView(calendar: calendar)
         self.timelinePagerView = TimelinePagerView(calendar: calendar)

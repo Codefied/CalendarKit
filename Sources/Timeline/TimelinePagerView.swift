@@ -38,8 +38,7 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
 
     public var autoScrollToFirstEvent = false
 
-    private var isPageTransitionInProgress = false
-    private var pendingDate: Date?
+    var transitionQueue: PageTransitionQueue?
 
     private var pagingViewController = UIPageViewController(transitionStyle: .scroll,
                                                             navigationOrientation: .horizontal,
@@ -427,50 +426,59 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
     // MARK: DayViewStateUpdating
 
     public func move(from oldDate: Date, to newDate: Date) {
-        move(to: newDate)
-    }
-
-    private func move(to newDate: Date) {
         let newDate = newDate.dateOnly(calendar: calendar)
-        if isPageTransitionInProgress {
-            pendingDate = newDate
-            return
-        }
-        pendingDate = nil
-        guard let currentDate = currentTimeline?.timeline.date, currentDate != newDate else { return }
+        if transitionQueue?.enqueueIfBusy(newDate) == true { return }
 
-        isPageTransitionInProgress = true
-        let pageView = pagingViewController.view!
-        let wasUserInteractionEnabled = pageView.isUserInteractionEnabled
-        pageView.isUserInteractionEnabled = false
+        let oldDate = oldDate.dateOnly(calendar: calendar)
+        let visibleDate = transitionQueue == nil ? oldDate : currentTimeline?.timeline.date ?? oldDate
+        if newDate != visibleDate {
+            transitionQueue?.beginProgrammaticTransition(in: pagingViewController)
+        }
 
         let newController = configureTimelineController(date: newDate)
+
         delegate?.timelinePager(timelinePager: self, willMoveTo: newDate)
 
-        let leftToRight = UIView.userInterfaceLayoutDirection(for: semanticContentAttribute) == .leftToRight
-        let direction: UIPageViewController.NavigationDirection = (newDate > currentDate) == leftToRight ? .forward : .reverse
-        pagingViewController.setViewControllers([newController], direction: direction, animated: true) { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                // Reset UIKit's cached neighbors after the animated move has settled.
-                let resetDirection: UIPageViewController.NavigationDirection = leftToRight ? .reverse : .forward
-                self.pagingViewController.setViewControllers([newController], direction: resetDirection, animated: false)
-                newController.view.setNeedsLayout()
+        func completionHandler(_ completion: Bool) {
+            DispatchQueue.main.async { [self] in
+                // Fix for the UIPageViewController issue: https://stackoverflow.com/questions/12939280/uipageviewcontroller-navigates-to-wrong-page-with-scroll-transition-style
+
+                let leftToRight = UIView.userInterfaceLayoutDirection(for: semanticContentAttribute) == .leftToRight
+                let direction: UIPageViewController.NavigationDirection = leftToRight ? .reverse : .forward
+
+                self.pagingViewController.setViewControllers([newController],
+                                                             direction: direction,
+                                                             animated: false,
+                                                             completion: nil)
+
+                self.pagingViewController.viewControllers?.first?.view.setNeedsLayout()
                 self.scrollToFirstEventIfNeeded(animated: true)
                 self.delegate?.timelinePager(timelinePager: self, didMoveTo: newDate)
-                pageView.isUserInteractionEnabled = wasUserInteractionEnabled
                 self.finishPageTransition()
             }
+        }
+
+        if newDate < visibleDate {
+            let leftToRight = UIView.userInterfaceLayoutDirection(for: semanticContentAttribute) == .leftToRight
+            let direction: UIPageViewController.NavigationDirection = leftToRight ? .reverse : .forward
+            pagingViewController.setViewControllers([newController],
+                                                    direction: direction,
+                                                    animated: true,
+                                                    completion: completionHandler(_:))
+        } else if newDate > visibleDate {
+            let leftToRight = UIView.userInterfaceLayoutDirection(for: semanticContentAttribute) == .leftToRight
+            let direction: UIPageViewController.NavigationDirection = leftToRight ? .forward : .reverse
+            pagingViewController.setViewControllers([newController],
+                                                    direction: direction,
+                                                    animated: true,
+                                                    completion: completionHandler(_:))
         }
     }
 
     private func finishPageTransition() {
-        isPageTransitionInProgress = false
-        guard pendingDate != nil else { return }
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.isPageTransitionInProgress, let date = self.pendingDate else { return }
-            self.move(to: date)
+        transitionQueue?.finish { [weak self] date in
+            guard let self, let visible = self.currentTimeline?.timeline.date, visible != date else { return }
+            self.move(from: visible, to: date)
         }
     }
 
@@ -505,9 +513,9 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
         }
         if let timelineContainerController = pageViewController.viewControllers?.first as? TimelineContainerController {
             let selectedDate = timelineContainerController.timeline.date
-            guard pendingDate == nil || pendingDate == selectedDate else { return }
+            guard transitionQueue?.canCommit(selectedDate) != false else { return }
             delegate?.timelinePager(timelinePager: self, willMoveTo: selectedDate)
-            guard pendingDate == nil || pendingDate == selectedDate else { return }
+            guard transitionQueue?.canCommit(selectedDate) != false else { return }
             state?.client(client: self, didMoveTo: selectedDate)
             scrollToFirstEventIfNeeded(animated: true)
             delegate?.timelinePager(timelinePager: self, didMoveTo: selectedDate)
@@ -515,7 +523,7 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
     }
 
     public func pageViewController(_ pageViewController: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
-        isPageTransitionInProgress = true
+        transitionQueue?.beginInteractiveTransition()
         delegate?.timelinePagerDidBeginDragging(timelinePager: self)
     }
 
