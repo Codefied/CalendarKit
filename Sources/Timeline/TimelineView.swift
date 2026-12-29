@@ -84,6 +84,7 @@ public final class TimelineView: UIView {
     }
 
     var style = TimelineStyle()
+    var usesOnePassEventLayout = false
     private var horizontalEventInset: Double = 3
 
     public var fullHeight: Double {
@@ -433,6 +434,10 @@ public final class TimelineView: UIView {
     }
 
     private func recalculateEventLayout() {
+      if usesOnePassEventLayout {
+          recalculateEventLayoutInOnePass()
+          return
+      }
 
       // only non allDay events need their frames to be set
       let sortedEvents = self.regularLayoutAttributes.sorted { (attr1, attr2) -> Bool in
@@ -596,6 +601,100 @@ public final class TimelineView: UIView {
         let beginningRange = calendar.date(byAdding: .minute, value: -(earliestEventMintues - minuteRange), to: date)!
         let endRange = calendar.date(byAdding: .minute, value: splitMinuteInterval, to: beginningRange)!
         return DateInterval(start: beginningRange, end: endRange)
+    }
+}
+
+// MARK: - One pass event layout
+
+private extension TimelineView {
+    struct TimedEvent {
+        let attributes: EventLayoutAttributes
+        let start: Date
+        let end: Date
+
+        var length: TimeInterval { end.timeIntervalSince(start) }
+
+        init(_ attributes: EventLayoutAttributes) {
+            let interval = attributes.descriptor.dateInterval
+            self.attributes = attributes
+            start = interval.start
+            end = interval.end
+        }
+
+        func overlaps(_ other: TimedEvent, eventGap: Double) -> Bool {
+            start <= other.end && other.start <= end && (end != other.start || eventGap <= 0)
+        }
+    }
+
+    /// Places every event exactly where `recalculateEventLayout()` does, without rescanning the group for each event.
+    func recalculateEventLayoutInOnePass() {
+        let events = regularLayoutAttributes.map(TimedEvent.init).sorted {
+            $0.start != $1.start ? $0.start < $1.start : $0.end < $1.end
+        }
+
+        var placed = Set<ObjectIdentifier>()
+        var group = [TimedEvent]()
+        var longest: TimedEvent?
+        for event in events {
+            if let first = group.first, let last = group.last, let current = longest,
+               !joins(event, first: first, longest: current, last: last) {
+                layOut(group, placed: &placed)
+                group.removeAll(keepingCapacity: true)
+                longest = nil
+            }
+            group.append(event)
+            if longest.map({ event.length > $0.length }) ?? true {
+                longest = event
+            }
+        }
+        layOut(group, placed: &placed)
+    }
+
+    func joins(_ event: TimedEvent, first: TimedEvent, longest: TimedEvent, last: TimedEvent) -> Bool {
+        if style.eventsWillOverlap {
+            return event.attributes.descriptor.dateInterval.contains(getDateInterval(date: first.start).start)
+        }
+        return longest.overlaps(event, eventGap: style.eventGap) || last.overlaps(event, eventGap: style.eventGap)
+    }
+
+    func layOut(_ group: [TimedEvent], placed: inout Set<ObjectIdentifier>) {
+        var running = [(end: Date, column: Int?)]()
+        var isColumnTaken = [Bool]()
+        var columns = [Int?]()
+        var columnCount = 1
+        var previousStart: Date?
+
+        for event in group {
+            if event.start != previousStart {
+                for case let (end, column?) in running where end <= event.start {
+                    isColumnTaken[column] = false
+                }
+                running.removeAll { $0.end <= event.start }
+                previousStart = event.start
+            }
+
+            var column: Int?
+            if placed.insert(ObjectIdentifier(event.attributes.descriptor)).inserted {
+                let free = isColumnTaken.firstIndex(of: false) ?? isColumnTaken.endIndex
+                if free == isColumnTaken.endIndex {
+                    isColumnTaken.append(true)
+                } else {
+                    isColumnTaken[free] = true
+                }
+                column = free
+            }
+            running.append((event.end, column))
+            columns.append(column)
+            columnCount = max(columnCount, running.count)
+        }
+
+        let totalCount = CGFloat(columnCount)
+        for case let (event, column?) in zip(group, columns) {
+            let startY = dateToY(event.start)
+            let endY = dateToY(event.end)
+            let x = style.leadingInset + CGFloat(column) / totalCount * calendarWidth
+            event.attributes.frame = CGRect(x: x, y: startY, width: calendarWidth / totalCount, height: endY - startY)
+        }
     }
 }
 
