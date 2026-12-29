@@ -50,6 +50,16 @@ public class DayView: UIView, TimelinePagerViewDelegate {
         }
     }
     
+    /// Lays out overlapping events in one pass. Takes effect the next time a page loads its events.
+    public var usesOnePassEventLayout: Bool {
+        get {
+            timelinePagerView.usesOnePassEventLayout
+        }
+        set {
+            timelinePagerView.usesOnePassEventLayout = newValue
+        }
+    }
+
     public let dayHeaderView: DayHeaderView
     public let timelinePagerView: TimelinePagerView
     

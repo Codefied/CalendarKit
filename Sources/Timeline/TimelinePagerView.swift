@@ -38,6 +38,9 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
 
     public var autoScrollToFirstEvent = false
 
+    /// Lays out overlapping events in one pass. Takes effect the next time a page loads its events.
+    public var usesOnePassEventLayout = false
+
     var serializesPageTransitions = false
     private lazy var transitionQueue = PageTransitionQueue()
 
@@ -198,6 +201,7 @@ public final class TimelinePagerView: UIView, UIGestureRecognizerDelegate, UIScr
         let end = calendar.date(byAdding: .day, value: 1, to: date)!
         let day = DateInterval(start: date, end: end)
         let validEvents = events.filter{$0.dateInterval.intersects(day)}
+        timeline.usesOnePassEventLayout = usesOnePassEventLayout
         timeline.layoutAttributes = validEvents.map(EventLayoutAttributes.init)
     }
 
